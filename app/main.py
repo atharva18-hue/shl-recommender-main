@@ -18,15 +18,22 @@ from app.agent import run_agent
 from app.models import ChatRequest, ChatResponse, HealthResponse
 from app.retrieval import retriever
 
+# True once the retrieval index has loaded successfully. /health reports
+# 503 while this is False, so a readiness probe never claims a service
+# is ready when it cannot actually answer.
+_retriever_ready = False
+
 # ---------------------------------------------------------------------------
 # Startup: load the index once
 # ---------------------------------------------------------------------------
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _retriever_ready
     print("Starting up — loading catalog and retrieval index...")
     try:
         retriever.load()
+        _retriever_ready = True
     except Exception as exc:
         print(f"[WARNING] Retriever failed to load: {exc}", file=sys.stderr)
     yield
@@ -76,8 +83,13 @@ async def _generic_handler(request: Request, exc: Exception):
     summary="Readiness probe",
     tags=["Ops"],
 )
-async def health() -> HealthResponse:
+async def health() -> HealthResponse | JSONResponse:
     """Returns {"status": "ok"} when the service is ready."""
+    if not _retriever_ready:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "degraded", "detail": "retrieval index not loaded"},
+        )
     return HealthResponse(status="ok")
 
 
