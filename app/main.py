@@ -35,9 +35,12 @@ async def lifespan(app: FastAPI):
         retriever.load()
         _retriever_ready = True
     except Exception as exc:
+        _retriever_ready = False
         print(f"[WARNING] Retriever failed to load: {exc}", file=sys.stderr)
     yield
-    # Nothing to teardown
+    # Mark not-ready on shutdown so /health stops claiming readiness
+    # while the process is draining.
+    _retriever_ready = False
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +112,14 @@ async def chat(request: ChatRequest) -> ChatResponse:
     - **messages**: list of ``{role, content}`` pairs; last message must be from "user".
     - Returns **reply** (string), **recommendations** (0–10 items), and **end_of_conversation** (bool).
     """
+    if not _retriever_ready:
+        # Same readiness contract as /health: fail fast with 503 instead
+        # of letting the agent error out vaguely mid-request.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Retrieval index not loaded — please try again shortly.",
+        )
+
     if not request.messages:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
